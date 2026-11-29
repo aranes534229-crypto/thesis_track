@@ -15,6 +15,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
+  final FocusNode _emailFocusNode = FocusNode();
+  final FocusNode _passwordFocusNode = FocusNode();
 
   String _role = 'student';
   String? _errorMessage;
@@ -25,6 +27,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _nameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
+    _emailFocusNode.dispose();
+    _passwordFocusNode.dispose();
     super.dispose();
   }
 
@@ -112,23 +116,40 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 controller: _nameController,
                 textInputAction: TextInputAction.next,
                 enabled: !_isLoading,
+                onSubmitted: (_) {
+                  if (!_isLoading) {
+                    _emailFocusNode.requestFocus();
+                  }
+                },
                 decoration: const InputDecoration(labelText: 'Name'),
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: _emailController,
+                focusNode: _emailFocusNode,
                 keyboardType: TextInputType.emailAddress,
                 textInputAction: TextInputAction.next,
                 autocorrect: false,
                 enabled: !_isLoading,
+                onSubmitted: (_) {
+                  if (!_isLoading) {
+                    _passwordFocusNode.requestFocus();
+                  }
+                },
                 decoration: const InputDecoration(labelText: 'Email'),
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: _passwordController,
+                focusNode: _passwordFocusNode,
                 obscureText: true,
-                textInputAction: TextInputAction.next,
+                textInputAction: TextInputAction.done,
                 enabled: !_isLoading,
+                onSubmitted: (_) {
+                  if (!_isLoading) {
+                    _register();
+                  }
+                },
                 decoration: const InputDecoration(labelText: 'Password'),
               ),
               const SizedBox(height: 16),

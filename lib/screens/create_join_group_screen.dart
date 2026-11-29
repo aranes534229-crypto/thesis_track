@@ -173,9 +173,9 @@ class _CreateOrJoinGroupScreenState extends State<CreateOrJoinGroupScreen> {
           stream: _advisersStream,
           builder: (context, snapshot) {
             if (snapshot.hasError) {
-              debugPrint('Adviser list stream error: ${snapshot.error}');
               return ErrorStatusContent(
                 message: 'Something went wrong. Please try again.',
+                errorDetails: snapshot.error,
                 onLogout: widget.onLogout,
               );
             }

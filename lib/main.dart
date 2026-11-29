@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import 'screens/login_screen.dart';
 import 'screens/student_home_screen.dart';
 import 'services/group_service.dart';
 import 'services/user_service.dart';
+import 'widgets/debug_error_details.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -75,9 +77,9 @@ class _AuthGateState extends State<_AuthGate> {
       stream: FirebaseAuth.instance.authStateChanges(),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          debugPrint('Authentication state stream error: ${snapshot.error}');
           return _StatusScreen(
             message: 'Something went wrong. Please try again.',
+            errorDetails: snapshot.error,
             onLogout: () {
               _logout();
             },
@@ -140,9 +142,9 @@ class _ProfileGateState extends State<_ProfileGate> {
       stream: _profileStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          debugPrint('User profile stream error: ${snapshot.error}');
           return _StatusScreen(
             message: 'Something went wrong. Please try again.',
+            errorDetails: snapshot.error,
             onLogout: widget.onLogout,
           );
         }
@@ -195,23 +197,25 @@ class _StudentGroupGate extends StatefulWidget {
 }
 
 class _StudentGroupGateState extends State<_StudentGroupGate> {
-  late final Stream<StudyGroup?> _groupStream;
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _groupStream;
 
   @override
   void initState() {
     super.initState();
-    _groupStream = widget.groupService.watchStudentGroup(widget.profile.uid);
+    _groupStream = widget.groupService.watchStudentGroupRaw(
+      widget.profile.uid,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<StudyGroup?>(
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _groupStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          debugPrint('Student group stream error: ${snapshot.error}');
           return _StatusScreen(
             message: 'Something went wrong. Please try again.',
+            errorDetails: snapshot.error,
             onLogout: widget.onLogout,
           );
         }
@@ -220,7 +224,19 @@ class _StudentGroupGateState extends State<_StudentGroupGate> {
           return const _LoadingScreen();
         }
 
-        final group = snapshot.data;
+        final querySnapshot = snapshot.data;
+        if (querySnapshot == null) {
+          return const _LoadingScreen();
+        }
+
+        // Firestore shows a write on the device before the server confirms
+        // it. Keep the spinner up until the server has the group, so that
+        // screens reading group data are not opened too early.
+        if (querySnapshot.metadata.hasPendingWrites) {
+          return const _LoadingScreen();
+        }
+
+        final group = widget.groupService.groupFromSnapshot(querySnapshot);
         if (group != null) {
           return StudentHomeScreen(
             profile: widget.profile,
@@ -252,10 +268,17 @@ class _LoadingScreen extends StatelessWidget {
 }
 
 class _StatusScreen extends StatelessWidget {
-  const _StatusScreen({required this.message, required this.onLogout});
+  const _StatusScreen({
+    required this.message,
+    required this.onLogout,
+    this.errorDetails,
+  });
 
   final String message;
   final VoidCallback onLogout;
+
+  /// The real error. It is only shown in debug mode.
+  final Object? errorDetails;
 
   @override
   Widget build(BuildContext context) {
@@ -273,8 +296,9 @@ class _StatusScreen extends StatelessWidget {
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
+                DebugErrorDetails(error: errorDetails),
                 const SizedBox(height: 24),
-                FilledButton(onPressed: onLogout, child: const Text('Logout')),
+                OutlinedButton(onPressed: onLogout, child: const Text('Logout')),
               ],
             ),
           ),

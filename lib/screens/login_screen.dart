@@ -15,6 +15,7 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
+  final FocusNode _passwordFocusNode = FocusNode();
 
   String? _errorMessage;
   bool _isLoading = false;
@@ -23,6 +24,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
+    _passwordFocusNode.dispose();
     super.dispose();
   }
 
@@ -92,11 +94,17 @@ class _LoginScreenState extends State<LoginScreen> {
                 textInputAction: TextInputAction.next,
                 autocorrect: false,
                 enabled: !_isLoading,
+                onSubmitted: (_) {
+                  if (!_isLoading) {
+                    _passwordFocusNode.requestFocus();
+                  }
+                },
                 decoration: const InputDecoration(labelText: 'Email'),
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: _passwordController,
+                focusNode: _passwordFocusNode,
                 obscureText: true,
                 textInputAction: TextInputAction.done,
                 enabled: !_isLoading,

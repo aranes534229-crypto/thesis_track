@@ -1,6 +1,6 @@
 {
-    "name": "thesis_track",
-    "short_name": "thesis_track",
+    "name": "ThesisTrack",
+    "short_name": "ThesisTrack",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

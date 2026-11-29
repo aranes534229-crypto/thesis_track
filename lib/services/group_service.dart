@@ -85,18 +85,34 @@ class GroupService {
         });
   }
 
-  Stream<StudyGroup?> watchStudentGroup(String uid) {
+  /// Watches the group a student belongs to.
+  ///
+  /// The raw query snapshot is returned on purpose so the caller can check
+  /// `metadata.hasPendingWrites`. Firestore applies a write locally before
+  /// the server confirms it, so this stream can fire while the group is
+  /// still only in the local queue. Waiting for the server keeps the app
+  /// from opening screens that read group data the rules cannot see yet.
+  ///
+  /// `includeMetadataChanges` is required: without it the stream is not
+  /// re-emitted when the pending write is confirmed and the data itself did
+  /// not change, which would leave the app waiting forever.
+  Stream<QuerySnapshot<Map<String, dynamic>>> watchStudentGroupRaw(String uid) {
     return _firestore
         .collection('groups')
         .where('memberIds', arrayContains: uid)
         .limit(1)
-        .snapshots()
-        .map((snapshot) {
-          if (snapshot.docs.isEmpty) {
-            return null;
-          }
-          return _groupFromDocument(snapshot.docs.first);
-        });
+        .snapshots(includeMetadataChanges: true);
+  }
+
+  /// Reads the student's group out of a [watchStudentGroupRaw] snapshot.
+  /// Returns null when the student is not in a group yet.
+  StudyGroup? groupFromSnapshot(
+    QuerySnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    if (snapshot.docs.isEmpty) {
+      return null;
+    }
+    return _groupFromDocument(snapshot.docs.first);
   }
 
   Stream<List<StudyGroup>> watchAdviserGroups(String uid) {

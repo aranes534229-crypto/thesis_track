@@ -1,0 +1,295 @@
+rules_version = '2';
+
+// Firestore security rules for ThesisTrack.
+//
+// Paste this whole file into the Firebase console:
+// Firestore Database > Rules > Publish.
+//
+// Nothing is allowed unless a rule below allows it. Every rule needs a
+// signed-in user.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+
+    // Only signed-in users can do anything.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // The signed-in user's own profile document.
+    function currentUser() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // True when the signed-in user registered as a student.
+    function isStudent() {
+      return isSignedIn() && currentUser().data.role == 'student';
+    }
+
+    // The group document.
+    function groupDocument(groupId) {
+      return get(/databases/$(database)/documents/groups/$(groupId));
+    }
+
+    // True when the signed-in user is in the group's memberIds.
+    function isGroupMember(groupId) {
+      let group = groupDocument(groupId);
+      return isSignedIn() && request.auth.uid in group.data.memberIds;
+    }
+
+    // True when the signed-in user is the group's adviser.
+    function isGroupAdviser(groupId) {
+      let group = groupDocument(groupId);
+      return isSignedIn() && group.data.adviserId == request.auth.uid;
+    }
+
+    // True when the signed-in user is a member of the group or its adviser.
+    function isGroupMemberOrAdviser(groupId) {
+      let group = groupDocument(groupId);
+      return isSignedIn()
+        && (request.auth.uid in group.data.memberIds
+            || group.data.adviserId == request.auth.uid);
+    }
+
+    // True when a member uploaded a new version: versionCount goes up by one,
+    // an approved chapter cannot be uploaded again, and the status only
+    // changes from "for_revision" back to "pending".
+    function isChapterUpload() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['versionCount', 'status'])
+        && request.resource.data.versionCount == resource.data.versionCount + 1
+        && resource.data.status != 'approved'
+        && ((resource.data.status == 'for_revision' && request.resource.data.status == 'pending')
+            || (resource.data.status != 'for_revision' && request.resource.data.status == resource.data.status));
+    }
+
+    // True when the adviser only changes the status of a chapter.
+    function isChapterStatusChange() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['pending', 'for_revision', 'approved'];
+    }
+
+    // True when the chapter before this one is approved. Chapter 1 is never
+    // locked. The upload writes the version, the file and the chapter in one
+    // transaction, so a denied chapter update stops the whole upload.
+    function isPreviousChapterApproved(groupId, number) {
+      let previousId = 'chapter' + string(number - 1);
+      return number == 1
+        || get(/databases/$(database)/documents/groups/$(groupId)/chapters/$(previousId)).data.status == 'approved';
+    }
+
+    // True when the signed-in user may update the chapter.
+    //
+    // The adviser may only set the status, and only while the chapter is not
+    // approved yet. An approved chapter is locked for good.
+    //
+    // A member may only change the chapter the way an upload does, and only
+    // when the chapter before it is already approved.
+    //
+    // The group document is read once and used by both branches, so the rule
+    // uses at most two reads: the group and the chapter before it.
+    function canUpdateChapter(groupId) {
+      let group = groupDocument(groupId);
+      return isSignedIn() && (
+        (group.data.adviserId == request.auth.uid
+          && isChapterStatusChange()
+          && resource.data.status != 'approved')
+        || (request.auth.uid in group.data.memberIds
+          && isChapterUpload()
+          && isPreviousChapterApproved(groupId, resource.data.number))
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // users/{uid}  - name, email, role
+    // ------------------------------------------------------------------
+
+    match /users/{uid} {
+      // Any signed-in user can read any profile. The adviser dropdown needs
+      // to see all advisers, and a comment needs the adviser's name.
+      allow read: if isSignedIn();
+
+      // A user creates only their own profile, with a valid role.
+      allow create: if isSignedIn()
+                    && request.auth.uid == uid
+                    && request.resource.data.role in ['student', 'adviser'];
+
+      // A user updates only their own profile, and cannot change the role.
+      allow update: if isSignedIn()
+                    && request.auth.uid == uid
+                    && request.resource.data.role == resource.data.role;
+
+      // Profiles are never deleted.
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // groups/{groupId}  - name, code, adviserId, memberIds
+    // ------------------------------------------------------------------
+
+    match /groups/{groupId} {
+      // Any signed-in user can read and list groups. Joining a group needs
+      // a lookup by code, and the dashboards need the group lists.
+      allow read: if isSignedIn();
+
+      // Only a student creates a group. The creator must be the only member
+      // yet, and the chosen adviser must really be a user with the adviser
+      // role.
+      allow create: if isStudent()
+                    && request.resource.data.memberIds == [request.auth.uid]
+                    && request.resource.data.adviserId is string
+                    && get(/databases/$(database)/documents/users/$(request.resource.data.adviserId)).data.role == 'adviser';
+
+      // Joining a group: only memberIds may change, and only by adding the
+      // signed-in user's own uid.
+      allow update: if isSignedIn()
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds'])
+                    && (request.resource.data.memberIds == resource.data.memberIds
+                        || request.resource.data.memberIds == resource.data.memberIds.concat([request.auth.uid]));
+
+      // Groups are never deleted.
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // groups/{groupId}/chapters/{chapterId}  - number, status, versionCount
+    // ------------------------------------------------------------------
+
+    match /groups/{groupId}/chapters/{chapterId} {
+      // Only the group's members and its adviser can read the chapters.
+      allow read: if isGroupMemberOrAdviser(groupId);
+
+      // The five chapters are created in the same batched write as the group.
+      // The group document must not exist yet, so a chapter can never be
+      // written on its own, and the rule looks at the group document as it
+      // will be after that write. A chapter starts as pending with zero
+      // versions, has a number from 1 to 5, and its id must match that
+      // number.
+      allow create: if !exists(/databases/$(database)/documents/groups/$(groupId))
+                    && request.auth.uid in getAfter(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.versionCount == 0
+                    && request.resource.data.number is int
+                    && request.resource.data.number >= 1
+                    && request.resource.data.number <= 5
+                    && chapterId == 'chapter' + string(request.resource.data.number);
+
+      // The adviser may only set the status, and only while the chapter is
+      // not approved yet. A member may only change the chapter the way an
+      // upload does, and only when the chapter before it is approved.
+      allow update: if canUpdateChapter(groupId);
+
+      // Chapters are never deleted.
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // groups/{groupId}/chapters/{chapterId}/versions/{versionId}
+    // ------------------------------------------------------------------
+
+    match /groups/{groupId}/chapters/{chapterId}/versions/{versionId} {
+      // Only the group's members and its adviser can read the version list.
+      allow read: if isGroupMemberOrAdviser(groupId);
+
+      // A member can add a version, and must be the uploader.
+      allow create: if isGroupMember(groupId)
+                    && request.resource.data.uploaderId == request.auth.uid;
+
+      // Versions are never changed or deleted. Earlier versions are kept.
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // groups/{groupId}/chapters/{chapterId}/comments/{commentId}
+    // ------------------------------------------------------------------
+
+    match /groups/{groupId}/chapters/{chapterId}/comments/{commentId} {
+      // Only the group's members and its adviser can read the comments.
+      allow read: if isGroupMemberOrAdviser(groupId);
+
+      // Only the group's adviser can comment, and only as themselves. A
+      // chapter that is already approved is locked, so no more comments are
+      // added to it. The review is one batched write, so the chapter update
+      // is denied as well and nothing is saved.
+      allow create: if isGroupAdviser(groupId)
+                    && request.resource.data.authorId == request.auth.uid
+                    && request.resource.data.status in ['pending', 'for_revision', 'approved']
+                    && get(/databases/$(database)/documents/groups/$(groupId)/chapters/$(chapterId)).data.status != 'approved';
+
+      // Comments are never changed or deleted.
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // groups/{groupId}/defenseHistory/{historyId}  - oldDateTime, oldVenue,
+    //                         newDateTime, newVenue, reason, changedBy,
+    //                         createdAt
+    // ------------------------------------------------------------------
+
+    match /groups/{groupId}/defenseHistory/{historyId} {
+      // Only the group's members and its adviser can read the changes.
+      allow read: if isGroupMemberOrAdviser(groupId);
+
+      // Only the group's adviser can add a change, only as themselves, and
+      // only with a real reason. The change date must be the server time.
+      allow create: if isGroupAdviser(groupId)
+                    && request.resource.data.changedBy == request.auth.uid
+                    && request.resource.data.reason is string
+                    && request.resource.data.reason.size() >= 1
+                    && request.resource.data.reason.size() <= 200
+                    && request.resource.data.createdAt == request.time;
+
+      // Changes are never edited or deleted.
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // fileData/{versionId}  - bytes, groupId
+    // ------------------------------------------------------------------
+
+    match /fileData/{versionId} {
+      // Only the members and the adviser of the group the file belongs to
+      // can read the file content.
+      allow read: if isGroupMemberOrAdviser(
+                    get(/databases/$(database)/documents/fileData/$(versionId)).data.groupId);
+
+      // A member of that group can upload the file content. The file must be
+      // under 700 KB (716800 bytes).
+      allow create: if isGroupMember(request.resource.data.groupId)
+                    && request.resource.data.bytes.size() < 716800;
+
+      // File content is never changed or deleted.
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // defenses/{defenseId}  - groupId, adviserId, venue, venueKey,
+    //                         dateTime, createdAt
+    // ------------------------------------------------------------------
+
+    match /defenses/{defenseId} {
+      // Any signed-in user can read and list defenses. The venue check reads
+      // a defense document by id even when it does not exist yet, and the
+      // dashboards read them by groupId.
+      allow read: if isSignedIn();
+
+      // Only the adviser of that group can add a schedule, and only for
+      // themselves.
+      allow create: if isGroupAdviser(request.resource.data.groupId)
+                    && request.resource.data.adviserId == request.auth.uid;
+
+      // A schedule is never changed in place. The document id is built from
+      // the venue and the exact date and time, and that id is what stops
+      // double booking. Changing the venue or the time in place would move
+      // the booking without checking it. A later edit feature must delete
+      // the old document and create the new one inside one transaction.
+      allow update: if false;
+
+      // Only the adviser of that group can remove a schedule.
+      allow delete: if isGroupAdviser(resource.data.groupId);
+    }
+  }
+}

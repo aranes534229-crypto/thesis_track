@@ -69,6 +69,19 @@ class UserService {
     return _auth.signOut();
   }
 
+  /// One-time read of a user's display name.
+  Future<String?> getUserName(String uid) async {
+    final snapshot = await _firestore.collection('users').doc(uid).get();
+    final data = snapshot.data();
+
+    if (data == null) {
+      return null;
+    }
+
+    final name = data['name'];
+    return name is String ? name : null;
+  }
+
   Stream<UserProfile?> watchProfile(String uid) {
     return _firestore.collection('users').doc(uid).snapshots().map((snapshot) {
       if (!snapshot.exists) {
